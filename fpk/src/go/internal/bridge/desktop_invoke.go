@@ -18,9 +18,10 @@ import (
 type fnOSPostFunc func(path string, body any) (map[string]any, error)
 
 type desktopInvokeBody struct {
-	Cmd    string          `json:"cmd"`
-	Args   json.RawMessage `json:"args"`
-	Cookie string          `json:"cookie"`
+	Cmd     string          `json:"cmd"`
+	Args    json.RawMessage `json:"args"`
+	Cookie  string          `json:"cookie"`
+	FnToken string          `json:"fnToken"`
 }
 
 func (b *Bridge) MountDesktop(mux *http.ServeMux) {
@@ -47,7 +48,12 @@ func (b *Bridge) desktopInvoke(w http.ResponseWriter, r *http.Request) {
 	if args == nil {
 		args = map[string]any{}
 	}
-	call, hasStoredToken := b.authedFnOSCall(r)
+	sessionTok := requestFnToken(r, body.FnToken)
+	var call fnOSCall
+	hasStoredToken := sessionTok != ""
+	if hasStoredToken {
+		call = buildFnOSCallWithToken(r, sessionTok)
+	}
 	fnPost := func(path string, payload any) (map[string]any, error) {
 		if !hasStoredToken {
 			return nil, errors.New("尚未登录飞牛影视，请先登录")

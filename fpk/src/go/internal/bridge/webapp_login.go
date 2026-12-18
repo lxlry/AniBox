@@ -41,8 +41,22 @@ func (b *Bridge) purgeStoredFnTokens() {
 	_ = b.cfg.DeleteSettingsByPrefix(fnTokenSettingKey + ":")
 }
 
-// TokenForRequest 返回当前浏览器 anibox-fn-token。没有这份 Cookie 即未登录。
+// TokenForRequest 返回当前浏览器的飞牛 token。
+// 优先读请求头（localStorage 回传），再读 Cookie。两者都只存在于发起请求的这台浏览器。
 func (b *Bridge) TokenForRequest(r *http.Request) string {
+	return requestFnToken(r, "")
+}
+
+// requestFnToken 合并请求头、调用方显式传入和 Cookie 三路凭据。
+func requestFnToken(r *http.Request, bodyToken string) string {
+	if r != nil {
+		if t := strings.TrimSpace(r.Header.Get("X-Anibox-Fn-Token")); t != "" && t != "-" {
+			return t
+		}
+	}
+	if t := strings.TrimSpace(bodyToken); t != "" {
+		return t
+	}
 	if r == nil {
 		return ""
 	}
@@ -61,11 +75,15 @@ func setFnTokenCookie(w http.ResponseWriter, r *http.Request, tok string) {
 	}
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
+		w.Header().Set("X-Anibox-Fn-Token", "-")
 		w.Header().Add("Set-Cookie", aniboxFnCookie+"=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"+secure)
 		w.Header().Add("Set-Cookie", "Trim-MC-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"+secure)
 		return
 	}
-	w.Header().Add("Set-Cookie", fmt.Sprintf("%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s", aniboxFnCookie, tok, fnTokenCookieMaxAge, secure))
+	w.Header().Set("X-Anibox-Fn-Token", tok)
+	if len(tok) <= 3500 {
+		w.Header().Add("Set-Cookie", fmt.Sprintf("%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s", aniboxFnCookie, url.QueryEscape(tok), fnTokenCookieMaxAge, secure))
+	}
 }
 
 // saveFnTokenFor 把有效的 Trim-MC-token 只写给当前浏览器，并清掉 NAS 上的旧副本。
@@ -278,6 +296,9 @@ func (b *Bridge) handleWebappLogin(w http.ResponseWriter, r *http.Request) {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var out map[string]any
 	_ = json.Unmarshal(data, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
 
 	isHTTPS := requestScheme(r) == "https"
 	// 先透传上游返回的非 token 辅助 Cookie，再由 saveFnTokenFor 统一落规范的 Trim-MC-token Cookie
@@ -318,7 +339,22 @@ func (b *Bridge) handleWebappLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if tok != "" {
 			b.saveFnTokenFor(w, r, tok)
-			log.Printf("[webapp-login] 账号登录成功，token 已写入当前浏览器 (user=%s len=%d)", username, len(tok))
+			out["fnToken"] = tok
+			if cleaned, err := json.Marshal(out); err == nil {
+				data = cleaned
+			}
+			log.Printf("[webapp-login] 账号登录成功，token 已交给当前浏览器 (user=%s len=%d)", username, len(tok))
+		} else {
+			keys := make([]string, 0, len(out))
+			for k := range out {
+				keys = append(keys, k)
+			}
+			log.Printf("[webapp-login] 登录响应 code=0 但没有 token (user=%s keys=%s)", username, strings.Join(keys, ","))
+			out["code"] = float64(-1)
+			out["msg"] = "飞牛已响应，但没有返回登录凭据"
+			if cleaned, err := json.Marshal(out); err == nil {
+				data = cleaned
+			}
 		}
 	}
 

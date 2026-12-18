@@ -27,9 +27,10 @@ import (
 
 // webappInvokeBody 统一入口请求体。
 type webappInvokeBody struct {
-	Cmd    string          `json:"cmd"`
-	Args   json.RawMessage `json:"args"`
-	Cookie string          `json:"cookie"` // 可选：老 payload 兼容（一般用浏览器自动 Cookie）
+	Cmd     string          `json:"cmd"`
+	Args    json.RawMessage `json:"args"`
+	Cookie  string          `json:"cookie"`  // 可选：老 payload 兼容（一般用浏览器自动 Cookie）
+	FnToken string          `json:"fnToken"` // 当前浏览器本地保存的飞牛 token
 }
 
 // webappArgs 便于按字段取参的小工具：args 可能是对象或 null。
@@ -114,8 +115,13 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 只认当前请求携带的 Trim-MC-token Cookie。
-	call, hasStoredToken := b.authedFnOSCall(r)
+	// 只认当前浏览器带回的 token（请求头、body 或 Cookie），不读 NAS 上的共享副本。
+	sessionTok := requestFnToken(r, body.FnToken)
+	var call fnOSCall
+	hasStoredToken := sessionTok != ""
+	if hasStoredToken {
+		call = buildFnOSCallWithToken(r, sessionTok)
+	}
 
 	// 除会话探针与纯外部 TMDB 公开接口外，其余全部命令均访问飞牛影视资源，未登录返回 401。
 	switch cmd {
@@ -534,7 +540,7 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 			installID = b.cfg.InstallID()
 		}
 		b.purgeStoredFnTokens()
-		cookieTok := extractCookieToken(r.Header.Get("Cookie"))
+		cookieTok := sessionTok
 		if cookieTok == "" {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":            true,

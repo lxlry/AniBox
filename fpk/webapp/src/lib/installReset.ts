@@ -23,13 +23,14 @@ export function isAppLocalStorageKey(key: string): boolean {
 }
 
 /** 清空浏览器中属于 AniBox 的全部 localStorage 与 sessionStorage 残留键。 */
-export function clearAppBrowserStorage(): number {
+export function clearAppBrowserStorage(keep: string[] = []): number {
+  const keepSet = new Set(keep);
   let removed = 0;
   try {
     const toDelete: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && isAppLocalStorageKey(k)) {
+      if (k && isAppLocalStorageKey(k) && !keepSet.has(k)) {
         toDelete.push(k);
       }
     }
@@ -74,7 +75,9 @@ export function syncServerInstallId(serverInstallId: string | undefined, mediaAu
     }
     const shouldReset = prevId !== "" || !mediaAuthed;
     if (shouldReset) {
-      clearAppBrowserStorage();
+      // 首次探测还没有 installId。登录可能已经把凭据写入本地，这次清理要留住它。
+      const keep = prevId === "" ? ["anibox.fn-token"] : [];
+      clearAppBrowserStorage(keep);
     }
     localStorage.setItem(SERVER_INSTALL_ID_KEY, nextId);
     return shouldReset;

@@ -1,5 +1,7 @@
 // platform/http.ts —— bridge HTTP 薄壳（platform 内部与 skip/danmaku 模块共用）。
 
+import { takeFnToken } from "./fnToken";
+
 export async function apiGet(path: string): Promise<any> {
   const r = await fetch(path, { credentials: "include" });
   if (!r.ok) {
@@ -12,7 +14,9 @@ export async function apiGet(path: string): Promise<any> {
     }
     throw new Error(detail || `HTTP ${r.status}`);
   }
-  return r.json();
+  const j = await r.json();
+  takeFnToken(j);
+  return j;
 }
 
 export async function apiPost(path: string, body: unknown): Promise<any> {
@@ -32,5 +36,7 @@ export async function apiPost(path: string, body: unknown): Promise<any> {
     }
     throw new Error(detail || `HTTP ${r.status}`);
   }
-  return r.json();
+  const j = await r.json();
+  takeFnToken(j);
+  return j;
 }

@@ -16,6 +16,7 @@
 // 【对照清单】命令语义与 Rust 侧逐条对齐，见 webapp_invoke.go 各 case 注释的 lib.rs 行号。
 
 import { emitLocal, onLocal } from "./events";
+import { takeFnToken } from "./fnToken";
 
 /* ───────────────────────── 基础 fetch 工具 ───────────────────────── */
 
@@ -31,7 +32,9 @@ async function apiGet(path: string): Promise<any> {
     }
     throw new Error(detail ? `HTTP ${r.status} ${detail}` : `HTTP ${r.status}`);
   }
-  return r.json();
+  const j = await r.json();
+  takeFnToken(j);
+  return j;
 }
 
 async function apiPost(path: string, body: unknown): Promise<any> {
@@ -51,7 +54,9 @@ async function apiPost(path: string, body: unknown): Promise<any> {
     }
     throw new Error(detail || `HTTP ${r.status}`);
   }
-  return r.json();
+  const j = await r.json();
+  takeFnToken(j);
+  return j;
 }
 
 /* ───────────────────────── webapp 命令族 ───────────────────────── */

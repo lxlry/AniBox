@@ -1,5 +1,6 @@
 // main.tsx —— fpk 网页端入口。
 // 主题预置在 index.html 内联脚本完成（首帧不闪错主题）。
+import "./platform/fnToken";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { WebApp } from "./App";
