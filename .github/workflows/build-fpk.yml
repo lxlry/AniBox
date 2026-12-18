@@ -95,6 +95,17 @@ jobs:
             echo "::warning::未配置 FNPACK_DEVELOPER_KEY / FNPACK_DEVELOPER_CRT，本次打无签名测试包，不能提交飞牛应用中心上架"
           fi
 
+      - name: 补齐内置凭证占位
+        run: |
+          set -euo pipefail
+          dest=fpk/src/go/internal/secret/builtin.go
+          if [ -f "$dest" ]; then
+            echo "已有 builtin.go"
+            exit 0
+          fi
+          # 真实密文不入库。去掉 example 的构建标签后，解密失败会按「无内置凭证」降级，编译仍能通过。
+          tail -n +2 fpk/src/go/internal/secret/builtin.example.go > "$dest"
+
       - name: 打包
         env:
           FNPACK_STRICT: "1"
