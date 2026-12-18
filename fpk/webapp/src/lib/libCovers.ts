@@ -1,11 +1,11 @@
 /* [library-cover] 首页媒体库卡片的封面解析 / 自定义上传。
  *
- * 默认封面规则（未上传自定义封面时）：
+ * 首页卡片优先用飞牛 mediadb/list 自带封面（见 fnLibraryCover）。
+ * 飞牛没有封面时，再按下面的规则从库内最新条目推导：
  *   1. 复用首页已加载的库条目（`libRows`），按 `air_date` / `release_date` 倒序取最新一条；
  *   2. 若列表条目自带横图（backdrops/backdrop/fanart…）直接用；
  *   3. 否则对该条调用 `get_item_detail`（Rust 侧有 120 天落盘缓存）取 `backdrops` 最大横图；
- *   4. 仍无横图 → 回退该条 poster；
- *   5. 连 poster 也没有 → 由调用方回退到媒体库自身封面。
+ *   4. 仍无横图 → 回退该条 poster。
  *
  * 结果带 6 小时 TTL（内存 + localStorage），避免每次首页刷新都重复请求。
  * 自定义封面由 Rust 命令 `save_library_cover` 落盘，返回 `/__cover/<file>`（走 fntvimg 协议）。
@@ -61,6 +61,33 @@ function remember(libGuid: string, url: string): string {
   store[libGuid] = entry;
   writeStore(store);
   return url;
+}
+
+function oneImg(v: unknown): string | undefined {
+  const direct = pickLargestImg(v);
+  if (direct) return direct;
+  if (v && typeof v === "object" && !Array.isArray(v)) return pickLargestImg([v]);
+  return undefined;
+}
+
+/** 飞牛媒体库自己的封面（mediadb/list 的 poster / posters）。
+ *  新版影视把 posters 做成单条 hash 路径字符串；旧版是路径数组。
+ *  不能对字符串取 [0]，否则只会拿到路径的第一个字符。 */
+export function fnLibraryCover(lib: {
+  poster?: unknown;
+  posters?: unknown;
+  cover?: unknown;
+  backdrops?: unknown;
+  backdrop?: unknown;
+}): string {
+  return (
+    oneImg(lib.poster) ||
+    oneImg(lib.posters) ||
+    oneImg(lib.cover) ||
+    oneImg(lib.backdrops) ||
+    oneImg(lib.backdrop) ||
+    ""
+  );
 }
 
 /** 列表条目里能直接当「横图」用的字段（不包含 poster —— poster 是竖版兜底）。 */

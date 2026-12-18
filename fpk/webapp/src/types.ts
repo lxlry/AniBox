@@ -48,7 +48,9 @@ export type Lib = {
   guid: string;
   title: string;
   category: string;
-  posters?: string[];
+  /** 飞牛 mediadb/list 的库封面。新版是单条 hash 路径字符串，旧版是路径数组或 {path}。 */
+  poster?: unknown;
+  posters?: unknown;
   /** [library-cover] 库自带的横图（部分 fnOS 版本 mediadb/list 会返回；形态可能是字符串或数组） */
   backdrops?: unknown;
 };
