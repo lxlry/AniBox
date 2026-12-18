@@ -1,0 +1,135 @@
+name: Build fpk
+
+# 飞牛 fpk 远程打包。
+#   · 推送到 main 且改动落在 fpk/ 或本工作流时，自动打测试包；
+#   · Actions 页可手动选测试包或正式包。
+# 产物在该次运行的 Artifacts 里下载。未配置开发者证书时打无签名包，不能提交应用中心上架。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "fpk/**"
+      - ".github/workflows/build-fpk.yml"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "build=测试包，release=正式包"
+        required: true
+        default: build
+        type: choice
+        options:
+          - build
+          - release
+      version:
+        description: "正式包版本 x.y.z，留空则在 manifest 上把 patch +1"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-fpk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FNPACK_VERSION: "1.3.4"
+
+jobs:
+  build:
+    name: fpk
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          # 测试包版号要数 fpk/ 的提交数
+          fetch-depth: 0
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            fpk/package-lock.json
+            fpk/webapp/package-lock.json
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: 安装前端依赖
+        run: |
+          set -euo pipefail
+          npm ci --prefix fpk
+          npm ci --prefix fpk/webapp
+
+      - name: 安装 fnpack
+        run: |
+          set -euo pipefail
+          url="https://static2.fnnas.com/fnpack/fnpack-${FNPACK_VERSION}-linux-amd64"
+          echo "下载 ${url}"
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/fnpack "$url"
+          sudo install -m 0755 /tmp/fnpack /usr/local/bin/fnpack
+          fnpack --help
+
+      - name: 准备签名材料
+        env:
+          FNPACK_DEVELOPER_KEY: ${{ secrets.FNPACK_DEVELOPER_KEY }}
+          FNPACK_DEVELOPER_CRT: ${{ secrets.FNPACK_DEVELOPER_CRT }}
+        run: |
+          set -euo pipefail
+          if [ -n "$FNPACK_DEVELOPER_KEY" ] && [ -n "$FNPACK_DEVELOPER_CRT" ]; then
+            umask 077
+            printf '%s\n' "$FNPACK_DEVELOPER_KEY" > "$RUNNER_TEMP/developer.key"
+            printf '%s\n' "$FNPACK_DEVELOPER_CRT" > "$RUNNER_TEMP/developer.crt"
+            echo "FNPACK_KEY=$RUNNER_TEMP/developer.key" >> "$GITHUB_ENV"
+            echo "FNPACK_CERT=$RUNNER_TEMP/developer.crt" >> "$GITHUB_ENV"
+            echo "已配置开发者证书，将打签名包（key=${#FNPACK_DEVELOPER_KEY} crt=${#FNPACK_DEVELOPER_CRT}）"
+          else
+            echo "FNPACK_NOSIGN=1" >> "$GITHUB_ENV"
+            echo "::warning::未配置 FNPACK_DEVELOPER_KEY / FNPACK_DEVELOPER_CRT，本次打无签名测试包，不能提交飞牛应用中心上架"
+          fi
+
+      - name: 打包
+        env:
+          FNPACK_STRICT: "1"
+          PACK_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'build' }}
+          PACK_VERSION: ${{ inputs.version }}
+          FNTV_TMDB_SECRET: ${{ secrets.FNTV_TMDB_SECRET }}
+          FNTV_BGM_SECRET: ${{ secrets.FNTV_BGM_SECRET }}
+          ANIBOX_OPENSUB_KEY: ${{ secrets.ANIBOX_OPENSUB_KEY }}
+          FNTV_AUTHX_KEY: ${{ secrets.ANIBOX_FN_AUTHX_KEY }}
+          FNTV_AUTHX_SECRET: ${{ secrets.ANIBOX_FN_AUTHX_SECRET }}
+        run: |
+          set -euo pipefail
+          ( cd fpk/tools/buildfpk && go build -o ../../build-fpk . )
+          chmod +x fpk/build-fpk
+          mkdir -p release
+          args=("$PACK_MODE" --arch all --out "$GITHUB_WORKSPACE/release")
+          if [ "$PACK_MODE" = "release" ] && [ -n "${PACK_VERSION}" ]; then
+            args+=(--version "$PACK_VERSION")
+          fi
+          ( cd fpk && ./build-fpk "${args[@]}" )
+          mapfile -t pkgs < <(find release -maxdepth 1 -type f -name '*.fpk' | sort)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::未生成 .fpk"
+            exit 1
+          fi
+          ls -lh "${pkgs[@]}"
+
+      - name: 删除签名材料
+        if: always()
+        run: rm -f "$RUNNER_TEMP/developer.key" "$RUNNER_TEMP/developer.crt"
+
+      - name: 上传 fpk
+        uses: actions/upload-artifact@v4
+        with:
+          name: anibox-fpk
+          path: release/*.fpk
+          retention-days: 14
+          if-no-files-found: error

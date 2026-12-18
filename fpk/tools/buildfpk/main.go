@@ -297,8 +297,13 @@ func runRelease(relName, relVer, arch string) (string, error) {
 // [lc-2172] arch=all：amd64 与 arm64 两个二进制都编译进 app/server/（fntvplus + fntvplus-arm64），
 // manifest platform=all，启动脚本 cmd/main 按内核架构（uname -m）选择。
 func buildPackage(kind, arch string) (string, error) {
-	syncPayload()
-	syncWebapp()
+	strict := os.Getenv("FNPACK_STRICT") == "1"
+	if err := syncPayload(strict); err != nil {
+		return "", err
+	}
+	if err := syncWebapp(strict); err != nil {
+		return "", err
+	}
 	if err := stageLicenses(); err != nil {
 		return "", err
 	}
@@ -355,78 +360,110 @@ func stageLicenses() error {
 }
 
 // syncPayload 若 node 可用则重建 dist/fntv-plus.user.js 并同步到 Go embed 目录；
-// node 不可用则沿用仓库里已提交的 embed payload。
-func syncPayload() {
+// node 不可用则沿用仓库里已提交的 embed payload。strict 时重建失败直接中止。
+func syncPayload(strict bool) error {
 	node, _ := exec.LookPath("node")
 	if node == "" {
+		if strict {
+			return fmt.Errorf("未找到 node，无法重建网页端 payload")
+		}
 		fmt.Println("[skip] 未找到 node，使用已内置的 payload（如改了网页端源码请装 node 后重跑）")
-		return
+		return nil
 	}
 	script := filepath.Join(root, "scripts", "build-userjs.mjs")
 	if _, err := os.Stat(script); err != nil {
+		if strict {
+			return fmt.Errorf("scripts/build-userjs.mjs 不存在，无法重建 payload")
+		}
 		fmt.Println("[skip] scripts/build-userjs.mjs 不存在，跳过 payload 重建")
-		return
+		return nil
 	}
 	fmt.Println("[1/3] 重建网页端 payload (esbuild)...")
 	cmd := exec.Command(node, script)
 	cmd.Dir = root
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
+		if strict {
+			return fmt.Errorf("payload 重建失败: %w", err)
+		}
 		fmt.Printf("[warn] payload 重建失败（%v），继续使用现有 payload\n", err)
-		return
+		return nil
 	}
 	dist := filepath.Join(root, "dist", "fntv-plus.user.js")
 	embed := filepath.Join(root, "src", "go", "internal", "inject", "payload", "fntv-plus.user.js")
 	if err := copyFile(dist, embed); err != nil {
+		if strict {
+			return fmt.Errorf("payload 同步到 embed 目录失败: %w", err)
+		}
 		fmt.Printf("[warn] payload 同步到 embed 目录失败: %v\n", err)
-		return
+		return nil
 	}
 	fmt.Println("       dist/fntv-plus.user.js -> src/go/internal/inject/payload/ 同步完成")
+	return nil
 }
 
 // syncWebapp [fpk-webapp] 重建自建 SPA 并同步到 Go embed 目录（internal/webapp/dist）。
 // node 不可用则沿用仓库里已提交的 dist（与 payload 同策略，保证离线可编译）。
 // §7 打包校验清单加一条：产物中不存在 dist/encode（x264/x265 wasm 是 GPL 传染源，严禁进包）。
-func syncWebapp() {
+// strict 时构建失败直接中止，避免远程打包悄悄打进旧前端。
+func syncWebapp(strict bool) error {
 	node, _ := exec.LookPath("node")
 	if node == "" {
+		if strict {
+			return fmt.Errorf("未找到 node，无法重建 SPA")
+		}
 		fmt.Println("[skip] 未找到 node，使用已内置的 SPA dist（如改了 webapp 源码请装 node 后重跑）")
-		return
+		return nil
 	}
 	webappDir := filepath.Join(root, "webapp")
 	if _, err := os.Stat(filepath.Join(webappDir, "package.json")); err != nil {
+		if strict {
+			return fmt.Errorf("webapp/package.json 不存在，无法重建 SPA")
+		}
 		fmt.Println("[skip] webapp/package.json 不存在，跳过 SPA 构建")
-		return
+		return nil
 	}
 	fmt.Println("[1b/3] 重建自建 SPA (vite build)...")
 	build := exec.Command("npm", "run", "build")
 	build.Dir = webappDir
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
+		if strict {
+			return fmt.Errorf("SPA 构建失败: %w", err)
+		}
 		fmt.Printf("[warn] SPA 构建失败（%v），继续使用现有 dist\n", err)
-		return
+		return nil
 	}
 	dist := filepath.Join(webappDir, "dist")
 	embed := filepath.Join(root, "src", "go", "internal", "webapp", "dist")
 	if err := os.RemoveAll(embed); err != nil {
+		if strict {
+			return fmt.Errorf("清理 SPA embed 目录失败: %w", err)
+		}
 		fmt.Printf("[warn] 清理 SPA embed 目录失败: %v\n", err)
-		return
+		return nil
 	}
 	if err := copyDir(dist, embed); err != nil {
+		if strict {
+			return fmt.Errorf("SPA dist 同步到 embed 目录失败: %w", err)
+		}
 		fmt.Printf("[warn] SPA dist 同步到 embed 目录失败: %v\n", err)
-		return
+		return nil
 	}
 	// [§7] GPL 校验：产物中不存在 dist/encode
 	enc := filepath.Join(embed, "encode")
 	if st, err := os.Stat(enc); err == nil && st.IsDir() {
-		fmt.Println("[error] SPA 产物含 dist/encode（GPL 传染源，严禁进包）——中止打包")
-		os.Exit(1)
+		return fmt.Errorf("SPA 产物含 dist/encode（GPL 传染源，严禁进包）")
 	}
 	// WebCodecs/wasm 探测：jassub 的 worker wasm 应在产物里（字幕渲染依赖）
 	if _, err := os.Stat(filepath.Join(embed, "assets")); err != nil {
+		if strict {
+			return fmt.Errorf("SPA 产物缺 assets/（字幕 worker 未就位）")
+		}
 		fmt.Println("[warn] SPA 产物缺 assets/（字幕 worker 可能未就位）")
 	}
 	fmt.Println("       webapp/dist -> src/go/internal/webapp/dist/ 同步完成（无 encode 侧 ✓）")
+	return nil
 }
 
 // copyDir 递归复制目录（syncWebapp 用）。
@@ -675,7 +712,7 @@ func pack(arch string) (string, error) {
 	old := filepath.Join(root, fpkName)
 	_ = os.Remove(old)
 
-	cmd := exec.Command(fnpack, "build", "-d", stage)
+	cmd := exec.Command(fnpack, fnpackBuildArgs(stage)...)
 	cmd.Dir = stage
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -775,11 +812,33 @@ func cleanOldDevPackages(keep, arch string) {
 	}
 }
 
-// findFnpack 依次查找 tools/fnpack.exe、用户 Downloads 下的 fnpack*。
+// fnpackBuildArgs 组装 fnpack build 参数。
+// 本机已导入证书时保持原来的 `build -d`。远程没有证书时设 FNPACK_NOSIGN=1；
+// 配置了 FNPACK_KEY 与 FNPACK_CERT 时改为签名打包（fnpack 1.3 的 --directory）。
+func fnpackBuildArgs(stage string) []string {
+	key := strings.TrimSpace(os.Getenv("FNPACK_KEY"))
+	cert := strings.TrimSpace(os.Getenv("FNPACK_CERT"))
+	if key != "" && cert != "" {
+		fmt.Println("       使用开发者证书签名")
+		return []string{"build", "--directory", stage, "--key", key, "--cert", cert}
+	}
+	if os.Getenv("FNPACK_NOSIGN") == "1" {
+		fmt.Println("       未配置开发者证书，打无签名包（不能提交应用中心上架）")
+		return []string{"build", "--directory", stage, "--nosign"}
+	}
+	return []string{"build", "-d", stage}
+}
+
+// findFnpack 依次查找 tools/fnpack.exe、tools/fnpack、PATH 里的 fnpack、用户 Downloads 下的 fnpack*。
 func findFnpack() (string, error) {
-	local := filepath.Join(root, "tools", "fnpack.exe")
-	if _, err := os.Stat(local); err == nil {
-		return local, nil
+	for _, name := range []string{"fnpack.exe", "fnpack"} {
+		local := filepath.Join(root, "tools", name)
+		if st, err := os.Stat(local); err == nil && !st.IsDir() {
+			return local, nil
+		}
+	}
+	if p, err := exec.LookPath("fnpack"); err == nil {
+		return p, nil
 	}
 	home, _ := os.UserHomeDir()
 	hits, _ := filepath.Glob(filepath.Join(home, "Downloads", "fnpack*"))
@@ -789,8 +848,8 @@ func findFnpack() (string, error) {
 			return h, nil
 		}
 	}
-	return "", fmt.Errorf("找不到 fnpack：请把 fnpack-<ver>-windows-amd64 复制为 %s（或放到 Downloads 下）",
-		filepath.Join("fpk", "tools", "fnpack.exe"))
+	return "", fmt.Errorf("找不到 fnpack：请把 fnpack 放到 %s，或加入 PATH（Windows 也可放到 Downloads）",
+		filepath.Join("fpk", "tools"))
 }
 
 // devCommitVersion 开发测试版号 = <发布版基号>-<序号>，严格递增（数字预发布后缀形态）。
