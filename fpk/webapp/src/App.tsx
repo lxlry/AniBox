@@ -287,8 +287,10 @@ export function WebApp() {
 
   /* ── 会话探测（只复用当前浏览器的有效 Cookie；无会话时展示直登表单）── */
   const probeInFlightRef = useRef<Promise<boolean> | null>(null);
+  const probeGenRef = useRef(0);
   const probeSession = useCallback(async () => {
     if (probeInFlightRef.current) return probeInFlightRef.current;
+    const gen = ++probeGenRef.current;
     const run = (async () => {
     try {
       const v = await invoke<any>("probe_session");
@@ -298,10 +300,11 @@ export function WebApp() {
         if (gw.username) setUsername((prev) => prev || String(gw.username));
       }
       const data = v?.data ?? (v && !("mediaAuthed" in v) ? v : null);
+      if (gen !== probeGenRef.current) return false;
       const mediaAuthed =
         typeof v?.mediaAuthed === "boolean"
           ? v.mediaAuthed
-          : !!(data && (data.username || data.guid || data.user));
+          : !!(data && (data.username || data.guid || data.user || data.user?.username));
 
       // 服务端 installId 变更（卸载选删除数据后重装）：精准清空本应用浏览器 localStorage 残留并重置内存态
       if (syncServerInstallId(v?.installId, mediaAuthed)) {
@@ -311,19 +314,21 @@ export function WebApp() {
 
       if (mediaAuthed) {
         setSessionOk(true);
-        setUsername(String(data?.username ?? gw?.username ?? ""));
+        setUsername(String(data?.username ?? data?.user?.username ?? gw?.username ?? ""));
         setNeedLogin(false);
         setLoginErr("");
         setBooting(false);
         return true;
       }
 
+      if (v?.mediaError) setLoginErr(String(v.mediaError));
       setSessionOk(false);
       setLibs([]);
       setNeedLogin(true);
       setBooting(false);
       return false;
     } catch (ex) {
+      if (gen !== probeGenRef.current) return false;
       const raw = ex instanceof Error ? ex.message : String(ex ?? "");
       const isNetErr = !raw || /failed to fetch|networkerror|load failed|network request failed/i.test(raw);
       const msg = isNetErr ? "无法连接 AniBox 服务，请检查网络或应用运行状态" : raw;
@@ -825,7 +830,11 @@ export function WebApp() {
       <LoginGate
         gateway={gatewayUser}
         initialError={loginErr}
-        onSuccess={() => void probeSession()}
+        onSuccess={() => {
+          probeGenRef.current += 1;
+          probeInFlightRef.current = null;
+          void probeSession();
+        }}
       />
     );
   }

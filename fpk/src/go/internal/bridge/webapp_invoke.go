@@ -557,8 +557,7 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 		}
 		codeVal, hasCode := v["code"].(float64)
 		dataObj, _ := v["data"].(map[string]any)
-		if (!hasCode || codeVal == 0) && dataObj != nil &&
-			(dataObj["username"] != nil || dataObj["guid"] != nil || dataObj["user"] != nil) {
+		if (!hasCode || codeVal == 0) && len(dataObj) > 0 {
 			setFnTokenCookie(w, r, cookieTok)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":          true,
@@ -576,8 +575,14 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 		} else if msg, ok := v["message"].(string); ok && msg != "" {
 			mediaErr = msg
 		}
-		// Cookie 已失效：清掉当前浏览器登录态，前端展示账号密码登录页
-		b.clearFnTokenFor(w, r)
+		// 签名失败不是 Cookie 失效（安装包未带 Authx 时上游回 invalid sign），保留登录态并把原因交给登录页。
+		signErr := codeVal == 5000 || strings.Contains(strings.ToLower(mediaErr), "sign") || strings.Contains(mediaErr, "签名")
+		if !signErr {
+			b.clearFnTokenFor(w, r)
+		}
+		if mediaErr == "" {
+			mediaErr = "飞牛登录态校验失败，请重新登录"
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,
 			"code":          0,

@@ -1,7 +1,7 @@
 // webapp_login.go —— 飞牛影视直连登录与极简凭据管理（无统一网关、无 OAuth 授权跳转）。
 //
 // 凭据只留在当前浏览器：
-//   1. 账号密码登录或快捷授权成功后，只下发 30 天 HttpOnly Cookie（Trim-MC-token），不写入 config.json；
+//   1. 账号密码登录或快捷授权成功后，只下发 30 天 HttpOnly Cookie（anibox-fn-token），不写入 config.json；
 //   2. 后续请求只认这份 Cookie。没有 Cookie 就要求本浏览器重新登录，不借用 NAS 上别的设备留下的凭据；
 //   3. 旧版落盘的 webapp_fn_token / webapp_fn_token:* 在探测、登录、退出时清掉，避免局域网其他设备被自动带上登录；
 //   4. 退出只使当前浏览器的 Cookie 失效，不影响其他浏览器各自的登录。
@@ -9,6 +9,7 @@ package bridge
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -25,6 +26,9 @@ const (
 	loginCooldownSecs   = 30
 	fnTokenSettingKey   = "webapp_fn_token"
 	fnTokenCookieMaxAge = 30 * 24 * 3600
+	// 不用 Trim-MC-token 这个名字：飞牛 v1 login 不发这个 Cookie，反代也会把它吃掉；
+	// 浏览器只留这份本应用 Cookie，Go 桥再把它转成上游 Authorization。
+	aniboxFnCookie = "anibox-fn-token"
 )
 
 // purgeStoredFnTokens 删除旧版写在 NAS 上的飞牛 token（含按用户隔离的前缀键）。
@@ -37,7 +41,7 @@ func (b *Bridge) purgeStoredFnTokens() {
 	_ = b.cfg.DeleteSettingsByPrefix(fnTokenSettingKey + ":")
 }
 
-// TokenForRequest 返回当前请求浏览器 Cookie 里的 Trim-MC-token。没有 Cookie 即未登录。
+// TokenForRequest 返回当前浏览器 anibox-fn-token。没有这份 Cookie 即未登录。
 func (b *Bridge) TokenForRequest(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -45,34 +49,23 @@ func (b *Bridge) TokenForRequest(r *http.Request) string {
 	return extractCookieToken(r.Header.Get("Cookie"))
 }
 
-// setFnTokenCookie 向浏览器写入或清除同源 Trim-MC-token Cookie（HTTP 局域网端口不强制 Secure）。
+// setFnTokenCookie 向当前浏览器写入或清除 anibox-fn-token。
+// 直接写 Set-Cookie，避免 net/http 因 token 含 '=' 把 Cookie 整段丢掉。
 func setFnTokenCookie(w http.ResponseWriter, r *http.Request, tok string) {
 	if w == nil {
 		return
 	}
-	isHTTPS := requestScheme(r) == "https"
-	if strings.TrimSpace(tok) == "" {
-		http.SetCookie(w, &http.Cookie{
-			Name:     "Trim-MC-token",
-			Value:    "",
-			Path:     "/",
-			MaxAge:   -1,
-			Expires:  time.Unix(0, 0),
-			HttpOnly: true,
-			Secure:   isHTTPS,
-			SameSite: http.SameSiteLaxMode,
-		})
+	secure := ""
+	if requestScheme(r) == "https" {
+		secure = "; Secure"
+	}
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		w.Header().Add("Set-Cookie", aniboxFnCookie+"=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"+secure)
+		w.Header().Add("Set-Cookie", "Trim-MC-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"+secure)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "Trim-MC-token",
-		Value:    strings.TrimSpace(tok),
-		Path:     "/",
-		MaxAge:   fnTokenCookieMaxAge,
-		HttpOnly: true,
-		Secure:   isHTTPS,
-		SameSite: http.SameSiteLaxMode,
-	})
+	w.Header().Add("Set-Cookie", fmt.Sprintf("%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s", aniboxFnCookie, tok, fnTokenCookieMaxAge, secure))
 }
 
 // saveFnTokenFor 把有效的 Trim-MC-token 只写给当前浏览器，并清掉 NAS 上的旧副本。
@@ -91,7 +84,7 @@ func (b *Bridge) clearFnTokenFor(w http.ResponseWriter, r *http.Request) {
 	setFnTokenCookie(w, r, "")
 }
 
-// stripFnSessionCookie 从 Cookie 头中剥离 Trim-MC-token，仅保留其余辅助 Cookie（如访问码）。
+// stripFnSessionCookie 从 Cookie 头中剥离登录凭据，仅保留其余辅助 Cookie（如访问码）。
 func stripFnSessionCookie(cookieHeader string) string {
 	if strings.TrimSpace(cookieHeader) == "" {
 		return ""
@@ -103,7 +96,11 @@ func stripFnSessionCookie(cookieHeader string) string {
 			continue
 		}
 		kv := strings.SplitN(p, "=", 2)
-		if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "Trim-MC-token") {
+		name := ""
+		if len(kv) >= 1 {
+			name = strings.TrimSpace(kv[0])
+		}
+		if strings.EqualFold(name, "Trim-MC-token") || strings.EqualFold(name, aniboxFnCookie) {
 			continue
 		}
 		kept = append(kept, p)
@@ -135,12 +132,16 @@ func (b *Bridge) authedFnOSCall(r *http.Request) (fnOSCall, bool) {
 	return buildFnOSCallWithToken(r, tok), true
 }
 
-// extractCookieToken 从浏览器请求的 Cookie 头中提取 Trim-MC-token（忽略大小写）。
+// extractCookieToken 从浏览器请求的 Cookie 头中提取 anibox-fn-token。
 func extractCookieToken(cookieHeader string) string {
 	for _, part := range strings.Split(cookieHeader, ";") {
 		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
-		if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "Trim-MC-token") {
-			return strings.TrimSpace(kv[1])
+		if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), aniboxFnCookie) {
+			val := strings.TrimSpace(kv[1])
+			if unesc, err := url.QueryUnescape(val); err == nil && unesc != "" {
+				return unesc
+			}
+			return val
 		}
 	}
 	return ""

@@ -229,8 +229,10 @@ func (b *Bridge) handleWebappOAuthStart(w http.ResponseWriter, r *http.Request) 
 	}
 	defer resp.Body.Close()
 
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var out struct {
-		Code int `json:"code"`
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
 		Data struct {
 			NasOauth struct {
 				AppID string `json:"app_id"`
@@ -238,8 +240,18 @@ func (b *Bridge) handleWebappOAuthStart(w http.ResponseWriter, r *http.Request) 
 			} `json:"nas_oauth"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil || out.Code != 0 {
-		writeErr(w, http.StatusBadGateway, "读取飞牛授权配置失败，请改用账号密码登录")
+	if err := json.Unmarshal(rawBody, &out); err != nil || strings.TrimSpace(out.Data.NasOauth.AppID) == "" {
+		detail := strings.TrimSpace(out.Msg)
+		if detail == "" {
+			detail = "请改用账号密码登录"
+		}
+		if genAuthx(cfgPath, "") == "" {
+			detail = "当前安装包未包含飞牛签名材料，" + detail
+		} else if out.Code != 0 {
+			detail = fmt.Sprintf("飞牛返回 code=%d %s", out.Code, detail)
+		}
+		log.Printf("[webapp-oauth] 读取授权配置失败: status=%d code=%d msg=%s decodeErr=%v", resp.StatusCode, out.Code, out.Msg, err)
+		writeErr(w, http.StatusBadGateway, "读取飞牛授权配置失败："+detail)
 		return
 	}
 	appID := strings.TrimSpace(out.Data.NasOauth.AppID)
