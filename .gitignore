@@ -99,7 +99,6 @@ on
 # 以下为非源码 / 大图 / 内部报告 / 生成物，一律不入库
 /fpk/docs/
 /fpk/resource/
-/fpk/app/ui/images/
 # 打包 staging：tools/stage-bundle-resources.mjs 从 third_party 裁剪复制而来（含二进制/字体，不入库）
 /src-tauri/bundle-resources/
 # 自绘安装器构建产物（SetupUi.exe / www.zip / totalsize.txt 等，不入库）
