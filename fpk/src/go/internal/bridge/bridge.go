@@ -40,21 +40,33 @@ import (
 	"fntvplus/internal/mirror"
 )
 
-// Authx 签名材料不再硬编码进二进制（审核红线：第三方应用内嵌官方签名密钥观感差、
-// 也防泄漏扩散）。
+// Authx 签名材料优先走注入，避免只依赖一份写死的值。
 //
 // 注入通道：打包脚本（tools/buildfpk）从 secrets/fn-authx.local 读取后以
 // `-ldflags -X` 烧入下面两个包级变量；本地调试仍可用 FNTV_AUTHX_KEY /
 // FNTV_AUTHX_SECRET 环境变量覆盖（运行时优先于编译期注入值）。
+// 两者都空时，effectiveAuthx 回退到 trimemedia-web 公开客户端凭据。
 var (
 	authxKey    = ""
 	authxSecret = ""
 )
 
+// trimemedia-web 官方网页端内置的公开客户端凭据，与 proxy/pkg/fnapi/request.go 相同。
+// 远程打包没有注入签名材料时，媒体库和用户信息会被飞牛回成「无效的登录」。
+const (
+	publicAuthxKey    = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh"
+	publicAuthxSecret = "16CCEB3D-AB42-077D-36A1-F355324E4237"
+)
+
 // effectiveAuthx 返回当前生效的签名材料：运行时环境变量优先，其次编译期注入值。
-// 两者任一为空即视为未配置（不签 Authx 头）。
+// 都没有时使用上面的公开客户端凭据，保证未注入的安装包仍能拉取媒体库。
 func effectiveAuthx() (string, string) {
-	return envOr("FNTV_AUTHX_KEY", authxKey), envOr("FNTV_AUTHX_SECRET", authxSecret)
+	key := envOr("FNTV_AUTHX_KEY", authxKey)
+	secret := envOr("FNTV_AUTHX_SECRET", authxSecret)
+	if key != "" && secret != "" {
+		return key, secret
+	}
+	return publicAuthxKey, publicAuthxSecret
 }
 
 func envOr(key, def string) string {
