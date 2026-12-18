@@ -16,7 +16,7 @@
 // 【对照清单】命令语义与 Rust 侧逐条对齐，见 webapp_invoke.go 各 case 注释的 lib.rs 行号。
 
 import { emitLocal, onLocal } from "./events";
-import { takeFnToken } from "./fnToken";
+import { readFnToken, takeFnToken } from "./fnToken";
 
 /* ───────────────────────── 基础 fetch 工具 ───────────────────────── */
 
@@ -332,6 +332,8 @@ export async function invoke<T = unknown>(cmd: string, args?: any, ...rest: any[
     const payload: any = { cmd };
     const mapped = xform ? xform(args ?? {}) : args;
     if (mapped !== undefined) payload.args = mapped;
+    const fnToken = readFnToken();
+    if (fnToken) payload.fnToken = fnToken;
     const r = await apiPost("/app/anibox/api/bridge/webapp/invoke", payload);
     if (r && r.ok === false && r.error) throw new Error(String(r.error));
     /* [lc-2568] fnOS 原生响应是 {code,data,...} 包裹（get_seasons / get_episodes /

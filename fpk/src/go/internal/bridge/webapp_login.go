@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +61,69 @@ func requestFnToken(r *http.Request, bodyToken string) string {
 	if r == nil {
 		return ""
 	}
-	return extractCookieToken(r.Header.Get("Cookie"))
+	if t := extractCookieToken(r.Header.Get("Cookie")); t != "" {
+		return t
+	}
+	if t := strings.TrimSpace(r.Header.Get("Authorization")); t != "" && !strings.EqualFold(t, "Bearer") {
+		t = strings.TrimSpace(strings.TrimPrefix(t, "Bearer "))
+		if t != "" && t != "-" {
+			return t
+		}
+	}
+	return ""
+}
+
+func jsonCode(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	default:
+		return 0, false
+	}
+}
+
+// findLoginToken 从飞牛登录响应里取出 token，并把它从回包中删掉。
+func findLoginToken(v any) string {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		if s, ok := v.(string); ok && strings.HasPrefix(strings.TrimSpace(s), "{") {
+			var inner any
+			if json.Unmarshal([]byte(s), &inner) == nil {
+				return findLoginToken(inner)
+			}
+		}
+		return ""
+	}
+	for _, k := range []string{"token", "access_token", "accessToken"} {
+		if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+			delete(obj, k)
+			return strings.TrimSpace(s)
+		}
+	}
+	for _, nest := range []string{"data", "user", "account"} {
+		if raw, ok := obj[nest].(string); ok && nest == "data" && strings.HasPrefix(strings.TrimSpace(raw), "{") {
+			var inner any
+			if json.Unmarshal([]byte(raw), &inner) == nil {
+				if tok := findLoginToken(inner); tok != "" {
+					obj[nest] = inner
+					return tok
+				}
+			}
+			continue
+		}
+		if m, ok := obj[nest].(map[string]any); ok {
+			if tok := findLoginToken(m); tok != "" {
+				return tok
+			}
+		}
+	}
+	return ""
 }
 
 // setFnTokenCookie 向当前浏览器写入或清除 anibox-fn-token。
@@ -135,7 +198,7 @@ func buildFnOSCallWithToken(r *http.Request, tok string) fnOSCall {
 		host = stripHostPort(r.Host)
 	}
 	return fnOSCall{
-		Cookie:        mergeCookie(cleanCookie, "Trim-MC-token="+tok),
+		Cookie:        mergeCookie(cleanCookie, "mode=relay; Trim-MC-token="+tok),
 		Host:          host,
 		Authorization: tok,
 	}
@@ -311,24 +374,18 @@ func (b *Bridge) handleWebappLogin(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, sc)
 	}
 
-	if code, ok := out["code"].(float64); ok && code != 0 {
+	code, hasCode := jsonCode(out["code"])
+	if hasCode && code != 0 {
 		loginFailMu.Lock()
 		loginFailUntil[key] = loginFailEntry{until: time.Now().Add(loginCooldownSecs * time.Second), fp: fp}
 		loginFailMu.Unlock()
-	} else if c, ok := out["code"].(float64); ok && c == 0 {
-		loginFailMu.Lock()
-		delete(loginFailUntil, key)
-		loginFailMu.Unlock()
-		tok := ""
-		if dataObj, ok := out["data"].(map[string]any); ok {
-			if t, ok := dataObj["token"].(string); ok && strings.TrimSpace(t) != "" {
-				tok = strings.TrimSpace(t)
-				delete(dataObj, "token")
-				if cleaned, err := json.Marshal(out); err == nil {
-					data = cleaned
-				}
-			}
+	} else {
+		if hasCode && code == 0 {
+			loginFailMu.Lock()
+			delete(loginFailUntil, key)
+			loginFailMu.Unlock()
 		}
+		tok := findLoginToken(out)
 		if tok == "" {
 			for _, sc := range resp.Cookies() {
 				if strings.EqualFold(sc.Name, "Trim-MC-token") && strings.TrimSpace(sc.Value) != "" {
@@ -344,7 +401,7 @@ func (b *Bridge) handleWebappLogin(w http.ResponseWriter, r *http.Request) {
 				data = cleaned
 			}
 			log.Printf("[webapp-login] 账号登录成功，token 已交给当前浏览器 (user=%s len=%d)", username, len(tok))
-		} else {
+		} else if hasCode && code == 0 {
 			keys := make([]string, 0, len(out))
 			for k := range out {
 				keys = append(keys, k)

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@/platform";
+import { readFnToken } from "@/platform/fnToken";
 
 export interface GatewayIdentity {
   uid: string;
@@ -130,6 +131,11 @@ export function LoginGate({
         if (r && typeof r.code === "number" && r.code !== 0) {
           setState("err");
           setErrMsg(String(r.error || r.msg || r.message || `登录失败（code=${r.code}）`));
+          return;
+        }
+        if (!readFnToken()) {
+          setState("err");
+          setErrMsg("登录已提交，但浏览器没有留下飞牛凭据，请再试一次");
           return;
         }
         onSuccess();

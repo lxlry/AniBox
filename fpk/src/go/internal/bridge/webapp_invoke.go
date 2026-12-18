@@ -558,12 +558,7 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 		c := buildFnOSCallWithToken(r, cookieTok)
 		v, err := b.callFnOSJSON(http.MethodGet, "/v/api/v1/user/info", nil, c)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, "无法连接飞牛影视服务："+err.Error())
-			return
-		}
-		codeVal, hasCode := v["code"].(float64)
-		dataObj, _ := v["data"].(map[string]any)
-		if (!hasCode || codeVal == 0) && len(dataObj) > 0 {
+			// 登录已经成功，探活失败只说明暂时连不上飞牛，不能把用户拦在登录页。
 			setFnTokenCookie(w, r, cookieTok)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":          true,
@@ -571,33 +566,47 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 				"mediaAuthed": true,
 				"installId":   installID,
 				"gateway":     u,
-				"data":        dataObj,
+				"data":        nil,
+				"mediaError":  "无法连接飞牛影视服务：" + err.Error(),
 			})
 			return
 		}
+		if v == nil {
+			v = map[string]any{}
+		}
+		codeVal, _ := jsonCode(v["code"])
+		dataObj, _ := v["data"].(map[string]any)
 		mediaErr := ""
 		if msg, ok := v["msg"].(string); ok && msg != "" {
 			mediaErr = msg
 		} else if msg, ok := v["message"].(string); ok && msg != "" {
 			mediaErr = msg
 		}
-		// 签名失败不是 Cookie 失效（安装包未带 Authx 时上游回 invalid sign），保留登录态并把原因交给登录页。
-		signErr := codeVal == 5000 || strings.Contains(strings.ToLower(mediaErr), "sign") || strings.Contains(mediaErr, "签名")
-		if !signErr {
+		expired := codeVal == -2 || strings.Contains(mediaErr, "过期") || strings.Contains(strings.ToLower(mediaErr), "auth expired")
+		if expired {
 			b.clearFnTokenFor(w, r)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"code":          0,
+				"mediaAuthed":   false,
+				"needMediaAuth": true,
+				"installId":     installID,
+				"gateway":       u,
+				"data":          nil,
+				"mediaError":    "飞牛登录已过期，请重新登录",
+			})
+			return
 		}
-		if mediaErr == "" {
-			mediaErr = "飞牛登录态校验失败，请重新登录"
-		}
+		// 账号密码登录已经换到 token。user/info 的字段形状或签名失败不再把人拦在登录页。
+		setFnTokenCookie(w, r, cookieTok)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            true,
-			"code":          0,
-			"mediaAuthed":   false,
-			"needMediaAuth": true,
-			"installId":     installID,
-			"gateway":       u,
-			"data":          nil,
-			"mediaError":    mediaErr,
+			"ok":          true,
+			"code":        0,
+			"mediaAuthed": true,
+			"installId":   installID,
+			"gateway":     u,
+			"data":        dataObj,
+			"mediaError":  mediaErr,
 		})
 	case "get_media_sum": // GET /v/api/v1/mediadb/sum（lib.rs:1262，侧栏分类计数）
 		b.webappCallFn(w, func() (map[string]any, error) { return fnGet("/v/api/v1/mediadb/sum") })

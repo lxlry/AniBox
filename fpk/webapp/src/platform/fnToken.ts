@@ -3,21 +3,26 @@
 const STORAGE_KEY = "anibox.fn-token";
 const HEADER = "X-Anibox-Fn-Token";
 
+let memoryToken = "";
+
 export function readFnToken(): string {
+  if (memoryToken) return memoryToken;
   try {
-    return (localStorage.getItem(STORAGE_KEY) || "").trim();
+    memoryToken = (localStorage.getItem(STORAGE_KEY) || "").trim();
   } catch {
-    return "";
+    memoryToken = "";
   }
+  return memoryToken;
 }
 
 export function writeFnToken(token: string): void {
   const t = token.trim();
+  memoryToken = t;
   try {
     if (t) localStorage.setItem(STORAGE_KEY, t);
     else localStorage.removeItem(STORAGE_KEY);
   } catch {
-    /* 隐私模式等无法写本地存储时，仍尽量靠本次内存请求 */
+    /* 隐私模式等无法写本地存储时，内存里的凭据仍能完成本次登录 */
   }
   try {
     if (t) {

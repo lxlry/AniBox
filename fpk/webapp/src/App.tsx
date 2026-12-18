@@ -9,6 +9,7 @@ import { useCommunityUnread } from "./hooks/useCommunityUnread";
 import { useFeedbackUnread } from "./hooks/useFeedbackUnread";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "./platform";
+import { readFnToken } from "./platform/fnToken";
 import { getLiveVersion } from "./platform/api-app";
 import { setHdStills4kEnabled } from "./lib/images";
 import { listen } from "./platform/events";
@@ -322,6 +323,13 @@ export function WebApp() {
       }
 
       if (v?.mediaError) setLoginErr(String(v.mediaError));
+      const expired = /过期|auth expired/i.test(String(v?.mediaError || ""));
+      if (readFnToken() && !expired) {
+        setSessionOk(true);
+        setNeedLogin(false);
+        setBooting(false);
+        return true;
+      }
       setSessionOk(false);
       setLibs([]);
       setNeedLogin(true);
@@ -330,6 +338,12 @@ export function WebApp() {
     } catch (ex) {
       if (gen !== probeGenRef.current) return false;
       const raw = ex instanceof Error ? ex.message : String(ex ?? "");
+      if (readFnToken() && !/过期|auth expired/i.test(raw)) {
+        setSessionOk(true);
+        setNeedLogin(false);
+        setBooting(false);
+        return true;
+      }
       const isNetErr = !raw || /failed to fetch|networkerror|load failed|network request failed/i.test(raw);
       const msg = isNetErr ? "无法连接 AniBox 服务，请检查网络或应用运行状态" : raw;
       setErr(msg);
@@ -833,6 +847,10 @@ export function WebApp() {
         onSuccess={() => {
           probeGenRef.current += 1;
           probeInFlightRef.current = null;
+          setLoginErr("");
+          setSessionOk(true);
+          setNeedLogin(false);
+          setBooting(false);
           void probeSession();
         }}
       />
