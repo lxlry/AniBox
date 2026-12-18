@@ -310,7 +310,7 @@ func (b *Bridge) HandleWebappOAuthCallback(w http.ResponseWriter, r *http.Reques
 	}
 
 	b.saveFnTokenFor(w, r, tok)
-	log.Printf("[webapp-oauth] 飞牛快捷授权成功并保存 token (len=%d)", len(tok))
+	log.Printf("[webapp-oauth] 飞牛快捷授权成功，token 已写入当前浏览器 (len=%d)", len(tok))
 	http.Redirect(w, r, "/app/anibox/web/", http.StatusFound)
 }
 

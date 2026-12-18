@@ -1,13 +1,10 @@
 // webapp_login.go —— 飞牛影视直连登录与极简凭据管理（无统一网关、无 OAuth 授权跳转）。
 //
-// 数据获取凭据策略（怎么简单怎么来）：
-//   1. 自动复用：若浏览器请求已携带有效 Trim-MC-token Cookie（如与飞牛同域反代或本机刚登录过），
-//      直接复用该凭据访问飞牛影视 API，零额外弹窗；
-//   2. 服务端持久化：通过账号密码登录（POST /v/api/v1/login）或首次同域自动识别成功后，
-//      凭据加密落盘到 config.json（webapp_fn_token），并向浏览器下发 30 天 HttpOnly Cookie；
-//      电视/手机/平板等局域网新设备打开端口即可直接复用服务端凭据，免重复输入密码；
-//   3. 升级兼容：从旧统一网关版升级的用户，自动继承历史 webapp_fn_token:* 键，无缝免重登；
-//   4. 退出/换号：一键清理服务端全部 token 键并使浏览器 Cookie 立即失效。
+// 凭据只留在当前浏览器：
+//   1. 账号密码登录或快捷授权成功后，只下发 30 天 HttpOnly Cookie（Trim-MC-token），不写入 config.json；
+//   2. 后续请求只认这份 Cookie。没有 Cookie 就要求本浏览器重新登录，不借用 NAS 上别的设备留下的凭据；
+//   3. 旧版落盘的 webapp_fn_token / webapp_fn_token:* 在探测、登录、退出时清掉，避免局域网其他设备被自动带上登录；
+//   4. 退出只使当前浏览器的 Cookie 失效，不影响其他浏览器各自的登录。
 package bridge
 
 import (
@@ -30,34 +27,22 @@ const (
 	fnTokenCookieMaxAge = 30 * 24 * 3600
 )
 
-// storedFnToken 读取服务端持久化保存的飞牛影视 token（兼容历史 :tcp 与旧统一网关 :uid:* 平滑迁移）。
-func (b *Bridge) storedFnToken() string {
+// purgeStoredFnTokens 删除旧版写在 NAS 上的飞牛 token（含按用户隔离的前缀键）。
+// 登录不再落盘；残留键只在探测、登录、退出时清掉。
+func (b *Bridge) purgeStoredFnTokens() {
 	if b == nil || b.cfg == nil {
+		return
+	}
+	_ = b.cfg.DeleteSetting(fnTokenSettingKey)
+	_ = b.cfg.DeleteSettingsByPrefix(fnTokenSettingKey + ":")
+}
+
+// TokenForRequest 返回当前请求浏览器 Cookie 里的 Trim-MC-token。没有 Cookie 即未登录。
+func (b *Bridge) TokenForRequest(r *http.Request) string {
+	if r == nil {
 		return ""
 	}
-	if tok := strings.TrimSpace(getSetting(b.cfg, fnTokenSettingKey)); tok != "" {
-		return tok
-	}
-	if tok := strings.TrimSpace(getSetting(b.cfg, fnTokenSettingKey+":tcp")); tok != "" {
-		return tok
-	}
-	return strings.TrimSpace(b.cfg.FirstSettingByPrefix(fnTokenSettingKey + ":"))
-}
-
-// TokenForRequest 返回当前请求可用的飞牛影视 Trim-MC-token：
-// 优先浏览器 Cookie 中自带的 Trim-MC-token，其次服务端持久化 token（无则空串）。
-func (b *Bridge) TokenForRequest(r *http.Request) string {
-	if r != nil {
-		if tok := extractCookieToken(r.Header.Get("Cookie")); tok != "" {
-			return tok
-		}
-	}
-	return b.storedFnToken()
-}
-
-// serverFnToken 供后台无 request 上下文任务读取服务端保存的飞牛 token。
-func (b *Bridge) serverFnToken() string {
-	return b.storedFnToken()
+	return extractCookieToken(r.Header.Get("Cookie"))
 }
 
 // setFnTokenCookie 向浏览器写入或清除同源 Trim-MC-token Cookie（HTTP 局域网端口不强制 Secure）。
@@ -90,27 +75,19 @@ func setFnTokenCookie(w http.ResponseWriter, r *http.Request, tok string) {
 	})
 }
 
-// saveFnTokenFor 将有效的 Trim-MC-token 加密保存到服务端并同步下发同源 Cookie。
+// saveFnTokenFor 把有效的 Trim-MC-token 只写给当前浏览器，并清掉 NAS 上的旧副本。
 func (b *Bridge) saveFnTokenFor(w http.ResponseWriter, r *http.Request, tok string) {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
 		return
 	}
-	if b != nil && b.cfg != nil {
-		if err := b.cfg.SetSetting(fnTokenSettingKey, tok); err != nil {
-			log.Printf("[webapp-login] 保存飞牛影视 token 失败: %v", err)
-		}
-		_ = b.cfg.DeleteSettingsByPrefix(fnTokenSettingKey + ":")
-	}
+	b.purgeStoredFnTokens()
 	setFnTokenCookie(w, r, tok)
 }
 
-// clearFnTokenFor 清除服务端全部飞牛影视 token 及浏览器同源 Cookie。
+// clearFnTokenFor 使当前浏览器的飞牛 Cookie 失效，并清掉 NAS 上的旧 token。
 func (b *Bridge) clearFnTokenFor(w http.ResponseWriter, r *http.Request) {
-	if b != nil && b.cfg != nil {
-		_ = b.cfg.DeleteSetting(fnTokenSettingKey)
-		_ = b.cfg.DeleteSettingsByPrefix(fnTokenSettingKey + ":")
-	}
+	b.purgeStoredFnTokens()
 	setFnTokenCookie(w, r, "")
 }
 
@@ -149,7 +126,7 @@ func buildFnOSCallWithToken(r *http.Request, tok string) fnOSCall {
 	}
 }
 
-// authedFnOSCall 返回当前请求可用的飞牛影视调用凭据（优先浏览器 Cookie，回落服务端已存 token）。
+// authedFnOSCall 返回当前请求浏览器 Cookie 对应的飞牛影视调用凭据。
 func (b *Bridge) authedFnOSCall(r *http.Request) (fnOSCall, bool) {
 	tok := b.TokenForRequest(r)
 	if tok == "" {
@@ -227,7 +204,7 @@ var (
 	loginFailUntil = map[string]loginFailEntry{}
 )
 
-// handleWebappLogout POST 退出当前飞牛影视登录态（清除服务端持久化 token 与浏览器 Cookie）。
+// handleWebappLogout POST 退出当前浏览器的飞牛影视登录态（只清本浏览器 Cookie）。
 func (b *Bridge) handleWebappLogout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST only")
@@ -340,7 +317,7 @@ func (b *Bridge) handleWebappLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if tok != "" {
 			b.saveFnTokenFor(w, r, tok)
-			log.Printf("[webapp-login] 账号登录成功并保存飞牛 token (user=%s len=%d)", username, len(tok))
+			log.Printf("[webapp-login] 账号登录成功，token 已写入当前浏览器 (user=%s len=%d)", username, len(tok))
 		}
 	}
 

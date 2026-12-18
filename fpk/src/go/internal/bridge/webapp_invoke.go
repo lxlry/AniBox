@@ -114,13 +114,13 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 优先复用浏览器已有 Trim-MC-token Cookie，其次使用服务端持久化保存的 token。
+	// 只认当前请求携带的 Trim-MC-token Cookie。
 	call, hasStoredToken := b.authedFnOSCall(r)
 
 	// 除会话探针与纯外部 TMDB 公开接口外，其余全部命令均访问飞牛影视资源，未登录返回 401。
 	switch cmd {
 	case "probe_session", "tmdb_search", "tmdb_mini_batch", "tmdb_polaris_shelf", "tmdb_discover":
-		// 放行（probe_session 内部自行校验并自动同步凭据；tmdb_* 仅访问外部 TMDB 不碰飞牛）
+		// 放行（probe_session 只校验当前浏览器 Cookie；tmdb_* 仅访问外部 TMDB 不碰飞牛）
 	default:
 		if !hasStoredToken {
 			writeErr(w, http.StatusUnauthorized, "尚未登录飞牛影视，请先登录")
@@ -526,23 +526,16 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 			return fnDeleteJSON("/v/api/v1/scrap/"+url.PathEscape(guid), map[string]any{"media_guids": mediaGuids})
 		})
 
-	/* ── 会话探针（依次探测浏览器 Cookie 与服务端持久化 token，有效即自动双向同步）── */
+	/* ── 会话探针（只认当前浏览器 Cookie；顺手清掉旧版落在 NAS 上的 token）── */
 	case "probe_session":
 		u := gateway.FromContext(r.Context())
 		installID := ""
 		if b.cfg != nil {
 			installID = b.cfg.InstallID()
 		}
+		b.purgeStoredFnTokens()
 		cookieTok := extractCookieToken(r.Header.Get("Cookie"))
-		storedTok := b.storedFnToken()
-		var candidates []string
-		if cookieTok != "" {
-			candidates = append(candidates, cookieTok)
-		}
-		if storedTok != "" && storedTok != cookieTok {
-			candidates = append(candidates, storedTok)
-		}
-		if len(candidates) == 0 {
+		if cookieTok == "" {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":            true,
 				"code":          0,
@@ -556,46 +549,34 @@ func (b *Bridge) webappInvoke(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		var (
-			lastErr  error
-			mediaErr string
-		)
-		for _, cand := range candidates {
-			c := buildFnOSCallWithToken(r, cand)
-			v, err := b.callFnOSJSON(http.MethodGet, "/v/api/v1/user/info", nil, c)
-			if err != nil {
-				lastErr = err
-				continue
-			}
-			codeVal, hasCode := v["code"].(float64)
-			dataObj, _ := v["data"].(map[string]any)
-			if (!hasCode || codeVal == 0) && dataObj != nil &&
-				(dataObj["username"] != nil || dataObj["guid"] != nil || dataObj["user"] != nil) {
-				// 双向同步：同域 Cookie 有效时同步落盘供其他设备复用；服务端有效时补发 Cookie 刷新当前浏览器
-				if cand != storedTok || cand != cookieTok {
-					b.saveFnTokenFor(w, r, cand)
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":          true,
-					"code":        0,
-					"mediaAuthed": true,
-					"installId":   installID,
-					"gateway":     u,
-					"data":        dataObj,
-				})
-				return
-			}
-			if msg, ok := v["msg"].(string); ok && msg != "" {
-				mediaErr = msg
-			} else if msg, ok := v["message"].(string); ok && msg != "" {
-				mediaErr = msg
-			}
-		}
-		if lastErr != nil && mediaErr == "" {
-			writeErr(w, http.StatusBadGateway, "无法连接飞牛影视服务："+lastErr.Error())
+		c := buildFnOSCallWithToken(r, cookieTok)
+		v, err := b.callFnOSJSON(http.MethodGet, "/v/api/v1/user/info", nil, c)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "无法连接飞牛影视服务："+err.Error())
 			return
 		}
-		// 全部候选凭据均失效：清理旧 token 并通知前端展示账号密码登录页
+		codeVal, hasCode := v["code"].(float64)
+		dataObj, _ := v["data"].(map[string]any)
+		if (!hasCode || codeVal == 0) && dataObj != nil &&
+			(dataObj["username"] != nil || dataObj["guid"] != nil || dataObj["user"] != nil) {
+			setFnTokenCookie(w, r, cookieTok)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":          true,
+				"code":        0,
+				"mediaAuthed": true,
+				"installId":   installID,
+				"gateway":     u,
+				"data":        dataObj,
+			})
+			return
+		}
+		mediaErr := ""
+		if msg, ok := v["msg"].(string); ok && msg != "" {
+			mediaErr = msg
+		} else if msg, ok := v["message"].(string); ok && msg != "" {
+			mediaErr = msg
+		}
+		// Cookie 已失效：清掉当前浏览器登录态，前端展示账号密码登录页
 		b.clearFnTokenFor(w, r)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,

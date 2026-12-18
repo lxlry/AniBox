@@ -298,7 +298,7 @@ export async function invoke<T = unknown>(cmd: string, args?: any, ...rest: any[
     return (await apiGet(`/app/anibox/api/bridge/webapp/oauth/start${qs}`)) as T;
   }
 
-  /* 0.48) 退出飞牛影视登录（清除服务端持久化 token 与同源 Cookie） */
+  /* 0.48) 退出飞牛影视登录（只清当前浏览器的 Trim-MC-token Cookie） */
   if (cmd === "webapp_logout") {
     return (await apiPost("/app/anibox/api/bridge/webapp/logout", {})) as T;
   }

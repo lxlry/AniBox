@@ -285,7 +285,7 @@ export function WebApp() {
     location.replace("/");
   }, []);
 
-  /* ── 会话探测（自动复用有效 Cookie 或服务端已保存凭据；无有效会话时展示直登表单）── */
+  /* ── 会话探测（只复用当前浏览器的有效 Cookie；无会话时展示直登表单）── */
   const probeInFlightRef = useRef<Promise<boolean> | null>(null);
   const probeSession = useCallback(async () => {
     if (probeInFlightRef.current) return probeInFlightRef.current;

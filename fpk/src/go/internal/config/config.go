@@ -48,6 +48,7 @@ var knownKeys = map[string]bool{
 }
 
 // secretAtRest 落盘前必须加密的配置键。
+// webapp_fn_token 已不再由登录写入，保留分类是为了遮蔽并删除旧版残留。
 //
 // 写入：Update 收到明文即加密，Extra 里始终只存密文（config.json 被拷走也读不出凭证）。
 // 读取：GetSetting 透明解密（业务代码拿明文，无感知）；Get()/GetMap 见下面的脱敏规则。
