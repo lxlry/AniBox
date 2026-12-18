@@ -1,9 +1,9 @@
 name: Build fpk
 
-# 飞牛 fpk 远程打包。
-#   · 推送到 main 且改动落在 fpk/ 或本工作流时，自动打测试包；
-#   · Actions 页可手动选测试包或正式包。
-# 产物在该次运行的 Artifacts 里下载。未配置开发者证书时打无签名包，不能提交应用中心上架。
+# 飞牛 fpk 远程打包并发布。
+#   · 推送到 main 且改动落在 fpk/ 或本工作流时，按 manifest 当前版本打正式包；
+#   · 包上传到 GitHub Release（tag：fpk-v<版本>），说明取 manifest changelog 里该版本的那一段。
+# 同一版本再次打包会覆盖该 Release 上的安装包。未配置开发者证书时打无签名包。
 on:
   push:
     branches: [main]
@@ -12,21 +12,13 @@ on:
       - ".github/workflows/build-fpk.yml"
   workflow_dispatch:
     inputs:
-      mode:
-        description: "build=测试包，release=正式包"
-        required: true
-        default: build
-        type: choice
-        options:
-          - build
-          - release
       version:
-        description: "正式包版本 x.y.z，留空则在 manifest 上把 patch +1"
+        description: "版本 x.y.z，留空则用 fpk/manifest 的 version"
         required: false
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-fpk-${{ github.ref }}
@@ -106,11 +98,49 @@ jobs:
           # 真实密文不入库。去掉 example 的构建标签后，解密失败会按「无内置凭证」降级，编译仍能通过。
           tail -n +2 fpk/src/go/internal/secret/builtin.example.go > "$dest"
 
+      - name: 读取版本说明
+        env:
+          PACK_VERSION: ${{ inputs.version }}
+          NOTES_FILE: ${{ runner.temp }}/fpk-notes.md
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          text = Path("fpk/manifest").read_text(encoding="utf-8")
+          ver, changelog = "", ""
+          for line in text.splitlines():
+              if line.startswith("version="):
+                  ver = line.split("=", 1)[1].strip()
+              elif line.startswith("changelog="):
+                  changelog = line.split("=", 1)[1].strip()
+          override = os.environ.get("PACK_VERSION", "").strip()
+          if override:
+              ver = override
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-\d+)?", ver):
+              raise SystemExit(f"版本号不合法: {ver!r}")
+          note = ""
+          if changelog:
+              pat = re.compile(
+                  rf"(?:^|\s){re.escape(ver)}(?:-\d+)?\s+(.*?)(?=\s\d+\.\d+\.\d+(?:-\d+)?\s|$)"
+              )
+              matched = pat.search(changelog)
+              if matched:
+                  note = matched.group(1).strip()
+              else:
+                  head = re.match(r"^(.*?)\s(?=\d+\.\d+\.\d+(?:-\d+)?\s)", changelog)
+                  note = (head.group(1) if head else changelog).strip()
+                  note = re.sub(r"^\d+\.\d+\.\d+(?:-\d+)?\s+", "", note)
+          body = f"飞牛网页端 {ver}\n\n{note}\n" if note else f"飞牛网页端 {ver}\n"
+          Path(os.environ["NOTES_FILE"]).write_text(body, encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"FPK_VERSION={ver}\n")
+          print(body)
+          PY
+
       - name: 打包
         env:
           FNPACK_STRICT: "1"
-          PACK_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'build' }}
-          PACK_VERSION: ${{ inputs.version }}
           FNTV_TMDB_SECRET: ${{ secrets.FNTV_TMDB_SECRET }}
           FNTV_BGM_SECRET: ${{ secrets.FNTV_BGM_SECRET }}
           ANIBOX_OPENSUB_KEY: ${{ secrets.ANIBOX_OPENSUB_KEY }}
@@ -121,11 +151,7 @@ jobs:
           ( cd fpk/tools/buildfpk && go build -o ../../build-fpk . )
           chmod +x fpk/build-fpk
           mkdir -p release
-          args=("$PACK_MODE" --arch all --out "$GITHUB_WORKSPACE/release")
-          if [ "$PACK_MODE" = "release" ] && [ -n "${PACK_VERSION}" ]; then
-            args+=(--version "$PACK_VERSION")
-          fi
-          ( cd fpk && ./build-fpk "${args[@]}" )
+          ( cd fpk && ./build-fpk release --arch all --version "$FPK_VERSION" --out "$GITHUB_WORKSPACE/release" )
           mapfile -t pkgs < <(find release -maxdepth 1 -type f -name '*.fpk' | sort)
           if [ "${#pkgs[@]}" -eq 0 ]; then
             echo "::error::未生成 .fpk"
@@ -137,10 +163,37 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/developer.key" "$RUNNER_TEMP/developer.crt"
 
-      - name: 上传 fpk
-        uses: actions/upload-artifact@v4
-        with:
-          name: anibox-fpk
-          path: release/*.fpk
-          retention-days: 14
-          if-no-files-found: error
+      - name: 发布到 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES_FILE: ${{ runner.temp }}/fpk-notes.md
+        run: |
+          set -euo pipefail
+          tag="fpk-v${FPK_VERSION}"
+          title="AniBox fpk ${FPK_VERSION}"
+          mapfile -t pkgs < <(find release -maxdepth 1 -type f -name '*.fpk' | sort)
+          if [ "${#pkgs[@]}" -eq 0 ]; then
+            echo "::error::没有可发布的 .fpk"
+            exit 1
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file "$NOTES_FILE" --latest=false
+          fi
+          for f in "${pkgs[@]}"; do
+            ok=0
+            for attempt in 1 2 3 4; do
+              echo "上传 ${f} 到 ${tag}（第 ${attempt} 次）..."
+              if gh release upload "$tag" "$f" --clobber --repo "$GITHUB_REPOSITORY"; then
+                ok=1
+                break
+              fi
+              sleep $((attempt * 5))
+            done
+            if [ "$ok" -ne 1 ]; then
+              echo "::error::上传 ${f} 连续失败"
+              exit 1
+            fi
+          done
+          echo "已发布 ${tag}"
